@@ -228,12 +228,16 @@ export class BurgerShopScene extends xb.Script {
 
     // Generate lightweight procedural studio reflections for chrome & melted cheese
     if (xb.core.renderer instanceof THREE.WebGLRenderer) {
-      const pmrem = new THREE.PMREMGenerator(xb.core.renderer);
-      const roomEnv = new RoomEnvironment();
-      this.envPmremTexture = pmrem.fromScene(roomEnv, 0.04).texture;
-      xb.scene.environment = this.envPmremTexture;
-      roomEnv.dispose();
-      pmrem.dispose();
+      try {
+        const pmrem = new THREE.PMREMGenerator(xb.core.renderer);
+        const roomEnv = new RoomEnvironment();
+        this.envPmremTexture = pmrem.fromScene(roomEnv, 0.04).texture;
+        xb.scene.environment = this.envPmremTexture;
+        roomEnv.dispose();
+        pmrem.dispose();
+      } catch (error) {
+        console.warn('Could not generate procedural environment map:', error);
+      }
     }
 
     this.environment = new BurgerShopEnvironment();
@@ -246,6 +250,10 @@ export class BurgerShopScene extends xb.Script {
 
     this.uiCard = this.createOrderCard();
     this.add(this.uiCard);
+
+    if (xb.core.renderer?.xr?.isPresenting) {
+      this.onXRSessionStarted();
+    }
 
     // Unlock audio on the first pointer interaction anywhere on desktop/mobile
     window.addEventListener('pointerdown', this.handleWindowPointerDown, {

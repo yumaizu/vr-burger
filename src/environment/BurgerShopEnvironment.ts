@@ -445,11 +445,12 @@ export class BurgerShopEnvironment extends THREE.Group {
     );
 
     // Neon "BURGER SHOP" marquee sign
+    const signTex = this.createSignTexture();
     const signMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        map: this.createSignTexture(),
+        map: signTex,
         emissive: 0xff6e52,
-        emissiveMap: this.createSignTexture(),
+        emissiveMap: signTex,
         emissiveIntensity: 0.65,
         roughness: 0.3,
       })
