@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quest WebXR diagnostic</title>
+<link rel="icon" href="data:,"><style>body{background:#201c1a;color:white;font:16px system-ui;padding:20px}button{display:block;margin:12px 0;padding:14px;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head>
+<body><h1>Native WebXR diagnostic</h1><p>Each test opens a short native XR session without XR Blocks or Three.js, displays a dark blue frame if successful, then exits automatically. Use separate clicks for each test.</p>
+<button id="basic">1. Basic immersive VR</button>
+<button id="floor">2. VR with local-floor</button>
+<button id="hands">3. VR with local-floor and hands (optional)</button>
+<pre id="log"></pre>
+<script>
+const log = document.getElementById('log');
+const write = text => {log.textContent += text + '\n'; console.log(text);};
+const buttons = [...document.querySelectorAll('button')];
+write('URL: ' + location.href);
+write('Secure context: ' + window.isSecureContext);
+write('navigator.xr: ' + Boolean(navigator.xr));
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(v=>write('immersive-vr supported: '+v)).catch(e=>write(String(e)));
+async function test(name, options, referenceType) {
+  buttons.forEach(b=>b.disabled=true);
+  let session;
+  let stage='requestSession';
+  write('\n'+name+': '+JSON.stringify(options));
+  try {
+    session=await navigator.xr.requestSession('immersive-vr',options);
+    write('PASS requestSession; enabled features: '+JSON.stringify(session.enabledFeatures ?? '(not exposed)'));
+    stage='requestReferenceSpace';
+    const space=await session.requestReferenceSpace(referenceType);
+    write('PASS '+referenceType+' reference space');
+    stage='XRWebGLLayer setup';
+    const gl=document.createElement('canvas').getContext('webgl2',{xrCompatible:true});
+    if (!gl) throw Error('WebGL2 unavailable');
+    await gl.makeXRCompatible();
+    const layer=new XRWebGLLayer(session,gl);
+    session.updateRenderState({baseLayer:layer});
+    write('PASS native WebGL XR layer');
+    stage='first XR frame';
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('No XR frame within 8 seconds')),8000);
+      const first=session.requestAnimationFrame((t,frame)=>{
+        try {
+          gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
+          gl.clearColor(0.05,0.10,0.25,1);
+          gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+          write('PASS first XR frame; viewer pose: '+Boolean(frame.getViewerPose(space)));
+          clearTimeout(timer);
+          resolve();
+        } catch(e){clearTimeout(timer);reject(e);}
+      });
+    });
+    write('SUCCESS: '+name);
+  } catch(e){write('FAIL at '+stage+': '+e.name+': '+e.message);}
+  finally {
+    if(session){try{await session.end();}catch(e){write('Session end: '+String(e));}}
+    buttons.forEach(b=>b.disabled=false);
+  }
+}
+document.getElementById('basic').onclick=()=>test('Basic VR',{},'local');
+document.getElementById('floor').onclick=()=>test('Floor VR',{optionalFeatures:['local-floor']},'local-floor');
+document.getElementById('hands').onclick=()=>test('Floor + hand tracking',{optionalFeatures:['local-floor','hand-tracking']},'local-floor');
+</script></body></html>

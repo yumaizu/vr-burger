@@ -1,13 +1,12 @@
 import * as THREE from 'three';
 import * as xb from 'xrblocks';
-import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 
 import {BiteAudio} from './audio/BiteAudio.ts';
 import {BurgerModel, BURGER_RADIUS_M, MAX_BITES} from './burger/BurgerModel.ts';
 import {BurgerShopEnvironment} from './environment/BurgerShopEnvironment.ts';
 
 const DEFAULT_BURGER_HEIGHT_M = 1.24; // Chest height in standing simulator pose
-const BURGER_DISTANCE_M = 1.0; // 1 m in front of user
+const BURGER_DISTANCE_M = 0.50; // Within comfortable fingertip reach
 const BITE_COOLDOWN_MS = 220;
 const RESPAWN_DELAY_SEC = 1.5;
 
@@ -107,7 +106,8 @@ class BurgerEntity extends xb.Script {
     this.lastBiteTimeMs = now;
     this.bites++;
 
-    this.audio.playBite(this.bites, MAX_BITES);
+    try { this.audio.playBite(this.bites, MAX_BITES); }
+    catch (error) { console.warn('Bite audio unavailable:', error); }
     this.model.setBiteCount(this.bites);
     this.model.spawnCrumbs(localImpact, this.bites >= MAX_BITES ? 20 : 12);
 
@@ -141,7 +141,8 @@ class BurgerEntity extends xb.Script {
     this.tiltX = 0;
     this.tiltZ = 0;
     if (playSound) {
-      this.audio.playRespawn();
+      try { this.audio.playRespawn(); }
+      catch (error) { console.warn('Respawn audio unavailable:', error); }
     }
     this.onBiteChanged(0, MAX_BITES);
   }
@@ -204,221 +205,214 @@ class BurgerEntity extends xb.Script {
 }
 
 /**
- * Root XR Blocks scene hosting the burger shop VR environment, the 15 cm floating
- * hamburger, bite audio, and a compact side diner order card.
+ * Small Three.js order card. Avoids the lazy UIKit renderer and font assets
+ * entirely; the same mesh interaction works for hands, controllers and mouse.
+ */
+class OrderCard extends xb.Script {
+  private readonly canvas = document.createElement('canvas');
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly texture: THREE.CanvasTexture;
+  private readonly plane: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  private readonly local = new THREE.Vector3();
+
+  constructor(private readonly reset: () => void) {
+    super();
+    this.name = 'Order Ticket';
+    this.canvas.width = 640;
+    this.canvas.height = 448;
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) throw new Error('Could not create the order ticket canvas');
+    this.ctx = ctx;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.224),
+      new THREE.MeshBasicMaterial({map: this.texture, side: THREE.DoubleSide, toneMapped: false})
+    );
+    this.add(this.plane);
+    this.draw(0, MAX_BITES);
+  }
+
+  draw(bites: number, max: number, message?: string): void {
+    const c = this.ctx;
+    c.fillStyle = '#302019';
+    c.fillRect(0, 0, 640, 448);
+    c.strokeStyle = '#ffd166';
+    c.lineWidth = 8;
+    c.strokeRect(8, 8, 624, 432);
+    c.textAlign = 'center';
+    c.fillStyle = '#fff4df';
+    c.font = 'bold 48px sans-serif';
+    c.fillText('BURGER SHOP', 320, 80);
+    c.fillStyle = '#ffd166';
+    c.font = 'bold 42px sans-serif';
+    c.fillText('Bites: ' + bites + ' / ' + max, 320, 162);
+    c.fillStyle = '#fff4df';
+    c.font = '29px sans-serif';
+    c.fillText(message ?? (bites === max ? 'Serving a fresh burger...' :
+      bites ? 'Crispy crunch! Keep going.' : 'Touch the burger or select it.'), 320, 228, 590);
+    c.fillStyle = '#ffd166';
+    c.fillRect(26, 286, 284, 122);
+    c.fillStyle = '#eadac2';
+    c.fillRect(330, 286, 284, 122);
+    c.fillStyle = '#302019';
+    c.font = 'bold 31px sans-serif';
+    c.fillText('NEW BURGER', 168, 358, 260);
+    c.fillText('EXIT VR', 472, 358, 260);
+    this.texture.needsUpdate = true;
+  }
+
+  private activate(point: THREE.Vector3): void {
+    this.worldToLocal(this.local.copy(point));
+    // The lower quarter of the card contains two independent buttons.
+    if (this.local.y > -0.031 || Math.abs(this.local.x) > 0.15) return;
+    if (this.local.x < 0) {
+      this.reset();
+    } else {
+      const session = xb.core.renderer?.xr?.getSession();
+      if (session) void session.end().catch(console.warn);
+    }
+  }
+
+  onObjectTouchStart(event: xb.ObjectTouchStartEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.activate(event.touchPosition);
+  }
+
+  onObjectSelectStart(event: xb.SelectEvent): void {
+    if (event.source.type === 'direct-touch') return;
+    event.stopGlobalPropagation();
+    event.stopPropagation();
+    if (event.intersection) this.activate(event.intersection.point);
+  }
+
+  dispose(): void {
+    this.texture.dispose();
+    this.plane.geometry.dispose();
+    this.plane.material.dispose();
+  }
+}
+
+/**
+ * Start with a lit burger, then add the diner after the first rendered frames.
+ * The optional diner and order ticket must never prevent the burger from loading.
  */
 export class BurgerShopScene extends xb.Script {
-  private audio = new BiteAudio();
-  private environment!: BurgerShopEnvironment;
+  private readonly audio = new BiteAudio();
+  private environment?: BurgerShopEnvironment;
   private burger!: BurgerEntity;
-  private uiCard!: xb.UICard;
-  private statusText!: xb.UIText;
-  private biteCounterText!: xb.UIText;
-  private envPmremTexture: THREE.Texture | null = null;
-
-  private alignToUserPosePending = false;
+  private uiCard?: OrderCard;
+  private fallbackLighting = new THREE.Group();
+  private environmentFrames = 0;
   private alignFramesRemaining = 0;
-
+  private readonly lite = new URLSearchParams(location.search).has('lite');
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
+  private anchorHead = new THREE.Vector3(0, 1.6, 0);
+  private anchorYaw = 0;
+  private bites = 0;
 
-  public init(): void {
-    // Cozy warm diner sky fallback color
+  init(): void {
+    // Use the same simple light + mesh lifecycle as the working XR Blocks sample.
     xb.scene.background = new THREE.Color(0x1f1816);
+    this.fallbackLighting.add(new THREE.HemisphereLight(0xfff1dc, 0x665544, 3));
+    const key = new THREE.DirectionalLight(0xfff4e0, 2);
+    key.position.set(1, 2.5, 1);
+    this.fallbackLighting.add(key);
+    this.add(this.fallbackLighting);
 
-    // Generate lightweight procedural studio reflections for chrome & melted cheese
-    if (xb.core.renderer instanceof THREE.WebGLRenderer) {
-      try {
-        const pmrem = new THREE.PMREMGenerator(xb.core.renderer);
-        const roomEnv = new RoomEnvironment();
-        this.envPmremTexture = pmrem.fromScene(roomEnv, 0.04).texture;
-        xb.scene.environment = this.envPmremTexture;
-        roomEnv.dispose();
-        pmrem.dispose();
-      } catch (error) {
-        console.warn('Could not generate procedural environment map:', error);
-      }
-    }
-
-    this.environment = new BurgerShopEnvironment();
-    this.add(this.environment);
-
-    this.burger = new BurgerEntity(this.audio, (bites, maxBites) =>
-      this.handleBiteChanged(bites, maxBites)
-    );
+    this.burger = new BurgerEntity(this.audio, (bites, max) => {
+      this.bites = bites;
+      this.uiCard?.draw(bites, max);
+    });
     this.add(this.burger);
 
-    this.uiCard = this.createOrderCard();
-    this.add(this.uiCard);
-
-    if (xb.core.renderer?.xr?.isPresenting) {
-      this.onXRSessionStarted();
+    try {
+      this.uiCard = new OrderCard(() => this.burger.resetBurger(true));
+      this.add(this.uiCard);
+    } catch (error) {
+      console.warn('Order ticket unavailable; burger remains playable:', error);
     }
-
-    // Unlock audio on the first pointer interaction anywhere on desktop/mobile
-    window.addEventListener('pointerdown', this.handleWindowPointerDown, {
-      passive: true,
-    });
+    const height = xb.user.height;
+    this.placeAtChestFront(new THREE.Vector3(0, Number.isFinite(height) && height > 0.3 ? height : 1.6, 0), 0);
+    // Never generate PMREM or load a second renderer on the XR startup path.
+    this.environmentFrames = this.lite ? 0 : 8;
+    if (xb.core.renderer?.xr?.isPresenting) this.onXRSessionStarted();
+    window.addEventListener('pointerdown', this.unlockAudio, {passive: true});
+    console.info('[VR Burger] Main scene initialized');
   }
 
-  private handleWindowPointerDown = (): void => {
-    this.audio.unlock();
+  private unlockAudio = (): void => {
+    try { this.audio.unlock(); }
+    catch (error) { console.warn('Audio unavailable:', error); }
   };
 
-  private createOrderCard(): xb.UICard {
-    this.biteCounterText = new xb.UIText({
-      text: `Bites: 0 / ${MAX_BITES}`,
-      style: {
-        fontSize: 22,
-        fontWeight: 'bold',
-        textAlign: 'center',
-        color: '#ffd166',
-      },
-    });
-
-    this.statusText = new xb.UIText({
-      text: 'Touch the burger with your fingertip!',
-      style: {
-        fontSize: 16,
-        lineHeight: 1.3,
-        textAlign: 'center',
-        color: '#f3ede2',
-      },
-    });
-
-    const resetButton = new xb.UIButton({
-      label: 'New Burger',
-      icon: 'lunch_dining',
-      style: {width: '100%'},
-      onClick: () => {
-        this.audio.unlock();
-        this.burger.resetBurger(true);
-      },
-    });
-
-    const card = new xb.UICard({
-      size: {width: 0.36, height: 'auto'},
-      manipulation: true,
-      edge: true,
-      style: {
-        flexDirection: 'column',
-        gap: 12,
-        padding: 16,
-      },
-      children: [
-        new xb.UIText({
-          text: 'BURGER SHOP',
-          style: {
-            fontSize: 22,
-            fontWeight: 'bold',
-            textAlign: 'center',
-            color: '#ffffff',
-          },
-        }),
-        this.biteCounterText,
-        this.statusText,
-        resetButton,
-        new xb.UIExitButton(),
-      ],
-    });
-
-    card.name = 'Order Ticket UI';
-    card.position.set(0.46, 1.18, -1.12);
-    card.rotation.y = -0.34;
-    return card;
+  onXRSessionStarted(): void {
+    this.unlockAudio();
+    this.alignFramesRemaining = 3;
+    console.info('[VR Burger] XR session started');
   }
 
-  private handleBiteChanged(bites: number, maxBites: number): void {
-    this.biteCounterText.text = `Bites: ${bites} / ${maxBites}`;
-    if (bites === 0) {
-      this.statusText.text = 'Fresh burger! Touch to take a bite.';
-    } else if (bites < maxBites) {
-      const phrases = [
-        'Crispy crunch! Keep going.',
-        'Melted cheddar & seared beef!',
-        'Halfway gone — delicious!',
-        'One last morsel remaining!',
-      ];
-      this.statusText.text = phrases[bites - 1] ?? 'Yum!';
-    } else {
-      this.statusText.text = 'All eaten! Serving a fresh burger…';
-    }
-  }
-
-  public onXRSessionStarted(): void {
-    this.audio.unlock();
-    // Wait a couple of frames for the Quest 3 headset pose to settle in local-floor space
-    this.alignToUserPosePending = true;
+  onSimulatorStarted(): void {
+    this.unlockAudio();
     this.alignFramesRemaining = 3;
   }
 
-  public onSimulatorStarted(): void {
-    this.audio.unlock();
-    this.placeAtChestFront(new THREE.Vector3(0, 1.6, 0), 0);
-  }
-
   private placeAtChestFront(headPos: THREE.Vector3, yaw: number): void {
-    // Chest height: ~34 cm below eye level, clamped to comfortable reachable range
-    const chestY = THREE.MathUtils.clamp(headPos.y - 0.34, 0.88, 1.48);
-
-    const sinY = Math.sin(yaw);
-    const cosY = Math.cos(yaw);
-    // Forward direction in XZ from yaw around Y (0 yaw -> -Z)
-    const fwdX = -sinY;
-    const fwdZ = -cosY;
-    const rightX = cosY;
-    const rightZ = -sinY;
-
-    // Align burger shop room around the user's starting spot & facing yaw
-    this.environment.position.set(headPos.x, 0, headPos.z);
-    this.environment.rotation.set(0, yaw, 0);
-
-    // Floating burger: 1.0 m directly in front of user at chest height
-    this.burger.setAnchorPosition(
-      new THREE.Vector3(
-        headPos.x + fwdX * BURGER_DISTANCE_M,
-        chestY,
-        headPos.z + fwdZ * BURGER_DISTANCE_M
-      )
-    );
-
-    // Side order card neatly tucked to the right so it never obstructs touching the burger
-    this.uiCard.position.set(
-      headPos.x + fwdX * 1.12 + rightX * 0.46,
-      chestY - 0.04,
-      headPos.z + fwdZ * 1.12 + rightZ * 0.46
-    );
-    this.uiCard.rotation.set(0, yaw - 0.34, 0);
+    this.anchorHead.copy(headPos);
+    this.anchorYaw = yaw;
+    const chestY = Math.max(0.35, headPos.y - 0.30);
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    if (this.environment) {
+      this.environment.position.set(headPos.x, 0, headPos.z);
+      this.environment.rotation.set(0, yaw, 0);
+    }
+    this.burger.setAnchorPosition(new THREE.Vector3(
+      headPos.x + fwdX * BURGER_DISTANCE_M, chestY,
+      headPos.z + fwdZ * BURGER_DISTANCE_M
+    ));
+    if (this.uiCard) {
+      this.uiCard.position.set(
+        headPos.x + fwdX * 0.65 + rightX * 0.29,
+        chestY - 0.03,
+        headPos.z + fwdZ * 0.65 + rightZ * 0.29
+      );
+      this.uiCard.rotation.set(0, yaw - 0.34, 0);
+    }
   }
 
-  public update(): void {
-    if (this.alignToUserPosePending) {
-      this.alignFramesRemaining--;
-      if (this.alignFramesRemaining <= 0) {
-        const cam = xb.core.camera;
-        cam.getWorldPosition(this.tmpPos);
-        cam.getWorldDirection(this.tmpDir);
-
-        // Only use headset height if valid (> 0.3 m above floor); fallback to 1.58 m
-        const eyeY = this.tmpPos.y > 0.3 ? this.tmpPos.y : 1.58;
-        const yaw = Math.atan2(-this.tmpDir.x, -this.tmpDir.z);
-
-        this.placeAtChestFront(
-          new THREE.Vector3(this.tmpPos.x, eyeY, this.tmpPos.z),
-          yaw
-        );
-        this.alignToUserPosePending = false;
+  update(): void {
+    if (this.alignFramesRemaining > 0 && --this.alignFramesRemaining === 0) {
+      const cam = xb.core.camera;
+      cam.getWorldPosition(this.tmpPos);
+      cam.getWorldDirection(this.tmpDir);
+      if (this.tmpPos.y <= 0.3) this.tmpPos.y = 1.6;
+      const yaw = Math.atan2(-this.tmpDir.x, -this.tmpDir.z);
+      this.placeAtChestFront(this.tmpPos, yaw);
+    }
+    if (this.environmentFrames > 0 && --this.environmentFrames === 0) {
+      try {
+        const environment = new BurgerShopEnvironment();
+        environment.position.set(this.anchorHead.x, 0, this.anchorHead.z);
+        environment.rotation.y = this.anchorYaw;
+        this.add(environment);
+        this.environment = environment;
+        this.remove(this.fallbackLighting);
+        console.info('[VR Burger] Diner initialized');
+      } catch (error) {
+        console.error('[VR Burger] Diner failed; using simple lighting:', error);
+        this.uiCard?.draw(this.bites, MAX_BITES, 'Diner unavailable; burger ready.');
       }
     }
   }
 
-  public dispose(): void {
-    window.removeEventListener('pointerdown', this.handleWindowPointerDown);
+  dispose(): void {
+    window.removeEventListener('pointerdown', this.unlockAudio);
     this.audio.dispose();
-    this.environment.dispose();
-    if (this.envPmremTexture) {
-      this.envPmremTexture.dispose();
-      this.envPmremTexture = null;
-    }
+    this.environment?.dispose();
   }
 }
