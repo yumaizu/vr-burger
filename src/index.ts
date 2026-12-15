@@ -1,4 +1,3 @@
-
 function showStartupError(error: unknown): void {
   const detail =
     error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -39,36 +38,36 @@ function showStartupError(error: unknown): void {
 
 async function start(): Promise<void> {
   try {
-  const xb = await import('xrblocks');
-  const {BurgerShopScene} = await import('./BurgerShopScene.ts');
-  const options = new xb.Options();
-  options.rendererBackend = 'webgl';
-  options.framebufferScaleFactor = 0.8;
-  options.antialias = false;
+    const xb = await import('xrblocks');
+    const {BurgerShopScene} = await import('./BurgerShopScene.ts');
+    const options = new xb.Options();
+    options.rendererBackend = 'webgl';
+    options.framebufferScaleFactor = 0.8;
+    options.antialias = false;
 
-  // Immersive VR mode (no passthrough camera, no depth sensing)
-  options.enableVR();
-  options.depth.enabled = false;
-  options.deviceCamera.enabled = false;
-  options.permissions.camera = false;
-  options.permissions.microphone = false;
-  options.sound.speechRecognizer.enabled = false;
+    // Immersive VR mode (no passthrough camera, no depth sensing)
+    options.enableVR();
+    options.depth.enabled = false;
+    options.deviceCamera.enabled = false;
+    options.permissions.camera = false;
+    options.permissions.microphone = false;
+    options.sound.speechRecognizer.enabled = false;
 
-  // Hand tracking & controller visualization for Meta Quest 3 VR
-  options.enableHands();
-  options.hands.visualization = true;
-  options.hands.visualizeJoints = true;
-  options.hands.visualizeMeshes = false;
-  options.controllers.visualization = true;
-  options.enableReticles();
-  options.reticles.projectOnDepthMesh = false;
+    // Hand tracking & controller visualization for Meta Quest 3 VR
+    options.enableHands();
+    options.hands.visualization = true;
+    options.hands.visualizeJoints = true;
+    options.hands.visualizeMeshes = false;
+    options.controllers.visualization = true;
+    options.enableReticles();
+    options.reticles.projectOnDepthMesh = false;
 
-  // Desktop simulator fallback button & branding
-  options.xrButton.showEnterSimulatorButton = true;
-  options.setAppTitle('VR Burger Shop');
-  options.setAppDescription(
-    'Touch the floating 15 cm hamburger with your fingertip to take a bite!'
-  );
+    // Desktop simulator fallback button & branding
+    options.xrButton.showEnterSimulatorButton = true;
+    options.setAppTitle('VR Burger Shop');
+    options.setAppDescription(
+      'Touch the floating 15 cm hamburger with your fingertip to take a bite!'
+    );
 
     xb.add(new BurgerShopScene());
     await xb.init(options);
