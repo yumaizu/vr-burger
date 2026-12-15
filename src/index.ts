@@ -1,6 +1,3 @@
-import * as xb from 'xrblocks';
-
-import {BurgerShopScene} from './BurgerShopScene.ts';
 
 function showStartupError(error: unknown): void {
   const detail =
@@ -18,7 +15,8 @@ function showStartupError(error: unknown): void {
   }
 
   const wrapper = document.createElement('div');
-  wrapper.id = 'XRButtonWrapper';
+  wrapper.id = 'VRBurgerStartupError';
+  wrapper.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#201713;color:white;padding:2rem;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem';
 
   const title = document.createElement('h1');
   title.textContent = 'VR Burger Shop';
@@ -35,11 +33,18 @@ function showStartupError(error: unknown): void {
   retryButton.onclick = () => window.location.reload();
 
   wrapper.append(title, message, retryButton);
+  document.getElementById('VRBurgerStartupError')?.remove();
   document.body.appendChild(wrapper);
 }
 
 async function start(): Promise<void> {
+  try {
+  const xb = await import('xrblocks');
+  const {BurgerShopScene} = await import('./BurgerShopScene.ts');
   const options = new xb.Options();
+  options.rendererBackend = 'webgl';
+  options.framebufferScaleFactor = 0.8;
+  options.antialias = false;
 
   // Immersive VR mode (no passthrough camera, no depth sensing)
   options.enableVR();
@@ -65,9 +70,9 @@ async function start(): Promise<void> {
     'Touch the floating 15 cm hamburger with your fingertip to take a bite!'
   );
 
-  try {
     xb.add(new BurgerShopScene());
     await xb.init(options);
+    console.info('[VR Burger] XR Blocks initialized');
   } catch (error) {
     showStartupError(error);
   }
